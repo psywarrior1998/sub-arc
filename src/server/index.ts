@@ -85,8 +85,39 @@ app.post('/api/solve', async (c) => {
 
   const isCorrect = selectedOptionIndex === puzzle.correctOptionIndex;
 
-  let totalVotes = 1;
-  let correctVotes = 1;
+  // Prevent duplicate daily solves from inflating vote counts or streaks
+  if (redis && userId !== 'guest') {
+    try {
+      const existing = await redis.get(`arc_done:${today}:${userId}`);
+      if (existing) {
+        const parsed = JSON.parse(existing);
+        const [allVotes, currentStreak] = await Promise.all([
+          redis.hGetAll(`arc_votes:${today}`),
+          redis.get(`arc_streak:${userId}`),
+        ]);
+        const existingVoteCounts: Record<string, number> = {};
+        for (const [k, v] of Object.entries(allVotes || {})) {
+          existingVoteCounts[k] = Number(v);
+        }
+        return c.json({
+          correct: Boolean(parsed.correct),
+          score: Number(parsed.score ?? 0),
+          isMaverick: Boolean(parsed.isMaverick),
+          speedBonus: Number(parsed.speedBonus ?? 0),
+          maverickBonus: Number(parsed.maverickBonus ?? 0),
+          streak: Number(currentStreak ?? 0),
+          correctOptionIndex: puzzle.correctOptionIndex,
+          explanation: puzzle.explanation,
+          voteCounts: existingVoteCounts,
+        });
+      }
+    } catch (err) {
+      console.warn('Idempotency check error:', err);
+    }
+  }
+
+  let totalVotes = 0;
+  let correctVotes = 0;
   const currentVoteCounts: Record<string, number> = {};
 
   try {
@@ -99,7 +130,7 @@ app.post('/api/solve', async (c) => {
         currentVoteCounts[k] = Number(v);
         totalVotes += Number(v);
       }
-      correctVotes = currentVoteCounts[String(puzzle.correctOptionIndex)] ?? 1;
+      correctVotes = currentVoteCounts[String(puzzle.correctOptionIndex)] ?? 0;
     }
   } catch (err) {
     console.error('Redis voting error:', err);
@@ -209,23 +240,29 @@ app.post('/api/share-comment', async (c) => {
     console.error('Error submitting comment to Reddit:', err);
     return c.json({ ok: false, error: String(err) }, 500);
   }
+  return c.json({ ok: true });
 });
 
 // -------------------------------------------------------------
-// 4. Moderator Menu Action: Generate Daily Post (Strict UiResponse)
+// 4. App Install / Upgrade Trigger
+// -------------------------------------------------------------
+app.post('/internal/triggers/on-install', async (c) => {
+  return c.json({ ok: true });
+});
+
+// -------------------------------------------------------------
+// 5. Moderator Menu Action: Generate Daily Post (Strict UiResponse)
 // -------------------------------------------------------------
 app.post('/internal/menu/post-create', async (c) => {
   try {
-    const subreddit = context.subredditName ?? 'subtext_game_2026';
+    const subreddit = context.subredditName ?? 'subarc_game_dev';
     const today = getTodayKey();
     const puzzle = getDailyArcPuzzle(today);
 
-    const post = await reddit.submitPost({
+    const post = await reddit.submitCustomPost({
       title: `🧩 SubARC Daily #${puzzle.dayNumber} [${today}] — ${puzzle.title}`,
       subredditName: subreddit,
-      preview: {
-        entry: 'dist/client/index.html',
-      },
+      entry: 'default',
     });
 
     return c.json({
@@ -241,20 +278,18 @@ app.post('/internal/menu/post-create', async (c) => {
 });
 
 // -------------------------------------------------------------
-// 5. Automated Midnight UTC Scheduler
+// 6. Automated Midnight UTC Scheduler
 // -------------------------------------------------------------
 app.post('/internal/scheduler/daily-post', async (c) => {
   try {
-    const subreddit = context.subredditName ?? 'subtext_game_2026';
+    const subreddit = context.subredditName ?? 'subarc_game_dev';
     const today = getTodayKey();
     const puzzle = getDailyArcPuzzle(today);
 
-    await reddit.submitPost({
+    await reddit.submitCustomPost({
       title: `🧩 SubARC Daily #${puzzle.dayNumber} [${today}] — ${puzzle.title}`,
       subredditName: subreddit,
-      preview: {
-        entry: 'dist/client/index.html',
-      },
+      entry: 'default',
     });
 
     return c.json({ ok: true });
